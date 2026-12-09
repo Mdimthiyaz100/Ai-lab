@@ -1,9 +1,12 @@
 import { NextResponse } from 'next/server';
 import { checkDistributedRateLimit, getClientIp } from '@/lib/security/rate-limit';
+import { validateFileSignature } from '@/lib/security/file-validation';
 
 export const maxDuration = 60;
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_FILES_PER_REQUEST = 5;
+const MAX_AGGREGATE_BYTES = 25 * 1024 * 1024; // 25 MB
 const MAX_EXTRACTED_CHARS = 24_000;
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
@@ -31,6 +34,21 @@ export async function POST(req: Request) {
     if (files.length === 0) {
       return NextResponse.json(
         { success: false, error: 'No files were uploaded.' },
+        { status: 400 }
+      );
+    }
+
+    if (files.length > MAX_FILES_PER_REQUEST) {
+      return NextResponse.json(
+        { success: false, error: `Maximum ${MAX_FILES_PER_REQUEST} files allowed per request.` },
+        { status: 400 }
+      );
+    }
+
+    const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
+    if (totalBytes > MAX_AGGREGATE_BYTES) {
+      return NextResponse.json(
+        { success: false, error: 'Total upload size exceeds 25 MB limit.' },
         { status: 400 }
       );
     }
@@ -63,6 +81,15 @@ export async function POST(req: Request) {
       }
 
       const buffer = Buffer.from(await file.arrayBuffer());
+      if (!validateFileSignature(buffer, ext)) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `File "${file.name}" signature does not match its declared type.`,
+          },
+          { status: 400 }
+        );
+      }
 
       if (isImage) {
         const mimeType =
@@ -93,27 +120,19 @@ export async function POST(req: Request) {
       } else if (ext === '.txt' || ext === '.csv') {
         extractedText = buffer.toString('utf-8').trim();
       } else if (ext === '.xlsx') {
-        const ExcelJS = await import('exceljs');
-        const workbook = new ExcelJS.Workbook();
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        await workbook.xlsx.load(buffer as any);
-        const sheets: string[] = [];
-        workbook.eachSheet((worksheet) => {
-          const rows: string[] = [];
-          worksheet.eachRow((row) => {
-            const values = Array.isArray(row.values) ? row.values.slice(1) : [];
-            const line = values
+        const { default: readExcelFile } = await import('read-excel-file/node');
+        const parsedSheets = await readExcelFile(buffer);
+        const sheets = parsedSheets.map((item) => {
+          const rows = item.data.map((row) =>
+            row
               .map((cell) => {
                 if (cell === null || cell === undefined) return '';
-                if (typeof cell === 'object' && 'text' in cell) {
-                  return String((cell as { text: unknown }).text ?? '');
-                }
+                if (cell instanceof Date) return cell.toISOString();
                 return String(cell);
               })
-              .join(',');
-            rows.push(line);
-          });
-          sheets.push(`Sheet: ${worksheet.name}\n${rows.join('\n')}`);
+              .join(',')
+          );
+          return `Sheet: ${item.sheet}\n${rows.join('\n')}`;
         });
         extractedText = sheets.join('\n\n').trim();
       }

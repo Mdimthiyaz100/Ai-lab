@@ -12,7 +12,7 @@ export interface RateLimitResult {
 }
 
 /**
- * In-memory sliding-window rate limiter (per-instance fallback).
+ * In-memory sliding-window rate limiter (development fallback only).
  */
 export function checkRateLimit(
   key: string,
@@ -37,9 +37,9 @@ export function checkRateLimit(
 }
 
 /**
- * Shared rate limiter for Vercel serverless production using Upstash Redis REST API
- * when UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN are configured,
- * falling back to in-memory rate limiting otherwise.
+ * Distributed rate limiter using Upstash Redis REST API.
+ * In production (NODE_ENV === 'production'), Upstash Redis is required and
+ * will NOT silently fall back to in-memory limiting.
  */
 export async function checkDistributedRateLimit(
   key: string,
@@ -50,54 +50,63 @@ export async function checkDistributedRateLimit(
   const redisToken = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
 
   if (!redisUrl || !redisToken) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error(
+        'UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN are required in production for distributed rate limiting.'
+      );
+    }
     return checkRateLimit(key, limit, windowMs);
   }
 
-  try {
-    const windowSeconds = Math.max(1, Math.ceil(windowMs / 1000));
-    const redisKey = `rl:${key}`;
-    const res = await fetch(`${redisUrl.replace(/\/+$/, '')}/pipeline`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${redisToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify([
-        ['INCR', redisKey],
-        ['EXPIRE', redisKey, windowSeconds, 'NX'],
-        ['TTL', redisKey],
-      ]),
-      signal: AbortSignal.timeout(3_000),
-    });
+  const windowSeconds = Math.max(1, Math.ceil(windowMs / 1000));
+  const redisKey = `rl:${key}`;
+  const res = await fetch(`${redisUrl.replace(/\/+$/, '')}/pipeline`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${redisToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify([
+      ['INCR', redisKey],
+      ['EXPIRE', redisKey, windowSeconds, 'NX'],
+      ['TTL', redisKey],
+    ]),
+    signal: AbortSignal.timeout(3_000),
+  });
 
-    if (!res.ok) {
-      return checkRateLimit(key, limit, windowMs);
+  if (!res.ok) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error(`Upstash rate limit request failed with HTTP ${res.status}.`);
     }
-
-    const data = (await res.json()) as Array<{ result?: number }>;
-    const count = Number(data?.[0]?.result ?? 1);
-    const ttl = Number(data?.[2]?.result ?? windowSeconds);
-
-    if (count > limit) {
-      return {
-        allowed: false,
-        retryAfterSeconds: Math.max(1, ttl > 0 ? ttl : windowSeconds),
-        backend: 'upstash',
-      };
-    }
-
-    return { allowed: true, retryAfterSeconds: 0, backend: 'upstash' };
-  } catch {
     return checkRateLimit(key, limit, windowMs);
   }
+
+  const data = (await res.json()) as Array<{ result?: number }>;
+  const count = Number(data?.[0]?.result ?? 1);
+  const ttl = Number(data?.[2]?.result ?? windowSeconds);
+
+  if (count > limit) {
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.max(1, ttl > 0 ? ttl : windowSeconds),
+      backend: 'upstash',
+    };
+  }
+
+  return { allowed: true, retryAfterSeconds: 0, backend: 'upstash' };
 }
 
+/**
+ * Extracts trusted client IP, prioritizing Vercel's x-vercel-forwarded-for
+ * and x-real-ip headers before falling back to x-forwarded-for.
+ */
 export function getClientIp(req: Request): string {
-  const forwarded = req.headers.get('x-forwarded-for');
-  if (forwarded) {
-    const first = forwarded.split(',')[0]?.trim();
-    if (first) return first;
-  }
+  const vercelIp = req.headers.get('x-vercel-forwarded-for')?.split(',')[0]?.trim();
+  if (vercelIp) return vercelIp;
+
   const realIp = req.headers.get('x-real-ip')?.trim();
-  return realIp || 'unknown';
+  if (realIp) return realIp;
+
+  const forwarded = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
+  return forwarded || 'unknown';
 }

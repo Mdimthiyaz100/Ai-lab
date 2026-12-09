@@ -10,6 +10,7 @@ import {
 import type { RagChunk, RagDocument } from '@/lib/rag/types';
 import { getOrCreateSessionUserId } from '@/lib/auth/session';
 import { checkDistributedRateLimit, getClientIp } from '@/lib/security/rate-limit';
+import { validateFileSignature } from '@/lib/security/file-validation';
 
 export const maxDuration = 60;
 
@@ -84,6 +85,16 @@ export async function POST(req: Request) {
     await upsertDocument(doc);
 
     const buffer = Buffer.from(await file.arrayBuffer());
+    if (!validateFileSignature(buffer, ext)) {
+      doc.status = 'Failed';
+      doc.errorMessage = 'File signature does not match the declared file type.';
+      doc.updatedAt = new Date().toISOString();
+      await upsertDocument(doc);
+      return NextResponse.json(
+        { success: false, error: doc.errorMessage },
+        { status: 400 }
+      );
+    }
     const rawText = await extractTextFromFile(buffer, filename);
     const cleaned = cleanExtractedText(rawText);
 

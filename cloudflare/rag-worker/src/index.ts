@@ -26,16 +26,18 @@ export default {
       try {
         await env.DB.prepare('SELECT 1').first();
         return json({ ok: true, db: 'connected', vectorize: 'bound' });
-      } catch (err) {
-        return json(
-          { ok: false, error: err instanceof Error ? err.message : 'DB error' },
-          500
-        );
+      } catch {
+        return json({ ok: false, error: 'Database health check failed' }, 500);
       }
     }
 
     if (!isAuthorized(req, env)) {
       return json({ error: 'Unauthorized' }, 401);
+    }
+
+    const contentLength = Number(req.headers.get('content-length') || 0);
+    if (contentLength > 5 * 1024 * 1024) {
+      return json({ error: 'Payload too large (max 5 MB)' }, 413);
     }
 
     // GET /documents?userId=...
@@ -195,8 +197,13 @@ export default {
         topK?: number;
       };
 
-      if (!body.userId || !Array.isArray(body.queryEmbedding)) {
-        return json({ error: 'Invalid search payload' }, 400);
+      if (
+        !body.userId ||
+        !Array.isArray(body.queryEmbedding) ||
+        body.queryEmbedding.length !== 768 ||
+        !body.queryEmbedding.every((v) => typeof v === 'number' && Number.isFinite(v))
+      ) {
+        return json({ error: 'Invalid search payload (expected 768-dim finite embedding)' }, 400);
       }
 
       const requestedTopK = body.topK ?? 5;
@@ -258,9 +265,23 @@ export default {
 
     // POST /vectors/delete
     if (req.method === 'POST' && path === '/vectors/delete') {
-      const body = (await req.json()) as { vectorIds: string[] };
+      const body = (await req.json()) as { userId?: string; vectorIds: string[] };
       if (!Array.isArray(body.vectorIds) || body.vectorIds.length === 0) {
         return json({ error: 'vectorIds array is required' }, 400);
+      }
+      if (body.userId) {
+        const placeholders = body.vectorIds.map(() => '?').join(',');
+        const { results } = await env.DB.prepare(
+          `SELECT id FROM rag_chunks WHERE user_id = ? AND id IN (${placeholders})`
+        )
+          .bind(body.userId, ...body.vectorIds)
+          .all<{ id: string }>();
+        const ownedIds = results.map((r) => r.id);
+        if (ownedIds.length === 0) {
+          return json({ success: true, deleted: 0 });
+        }
+        await env.VECTORIZE.deleteByIds(ownedIds);
+        return json({ success: true, deleted: ownedIds.length });
       }
       await env.VECTORIZE.deleteByIds(body.vectorIds);
       return json({ success: true, deleted: body.vectorIds.length });

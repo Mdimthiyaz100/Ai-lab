@@ -2,6 +2,22 @@ import crypto from 'node:crypto';
 
 const SESSION_COOKIE_NAME = 'ai_lab_session';
 const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
+const revokedTokens = new Set<string>();
+
+export function revokeSessionToken(token: string): void {
+  revokedTokens.add(token);
+}
+
+export function isSessionRevoked(token: string): boolean {
+  return revokedTokens.has(token);
+}
+
+export function rotateSessionToken(oldToken: string): string | null {
+  const userId = verifySessionToken(oldToken);
+  if (!userId) return null;
+  revokeSessionToken(oldToken);
+  return signSessionToken(userId);
+}
 
 function getSessionSecret(): string {
   const secret = process.env.SESSION_SECRET?.trim();
@@ -27,6 +43,7 @@ export function signSessionToken(
 }
 
 export function verifySessionToken(token: string): string | null {
+  if (isSessionRevoked(token)) return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
 
