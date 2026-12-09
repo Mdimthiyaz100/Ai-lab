@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { checkDistributedRateLimit, getClientIp } from '@/lib/security/rate-limit';
 
 export const maxDuration = 60;
 
@@ -14,6 +15,15 @@ function getExtension(name: string): string {
 }
 
 export async function POST(req: Request) {
+  const ip = getClientIp(req);
+  const rate = await checkDistributedRateLimit(`agent-upload:${ip}`, 15, 60_000);
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { success: false, error: 'Rate limit exceeded. Please try again shortly.' },
+      { status: 429, headers: { 'Retry-After': String(rate.retryAfterSeconds) } }
+    );
+  }
+
   try {
     const formData = await req.formData();
     const files = formData.getAll('files').filter((f): f is File => f instanceof File);
@@ -83,11 +93,27 @@ export async function POST(req: Request) {
       } else if (ext === '.txt' || ext === '.csv') {
         extractedText = buffer.toString('utf-8').trim();
       } else if (ext === '.xlsx') {
-        const XLSX = await import('xlsx');
-        const workbook = XLSX.read(buffer, { type: 'buffer' });
-        const sheets = workbook.SheetNames.map((sheetName) => {
-          const sheet = workbook.Sheets[sheetName];
-          return `Sheet: ${sheetName}\n${XLSX.utils.sheet_to_csv(sheet)}`;
+        const ExcelJS = await import('exceljs');
+        const workbook = new ExcelJS.Workbook();
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        await workbook.xlsx.load(buffer as any);
+        const sheets: string[] = [];
+        workbook.eachSheet((worksheet) => {
+          const rows: string[] = [];
+          worksheet.eachRow((row) => {
+            const values = Array.isArray(row.values) ? row.values.slice(1) : [];
+            const line = values
+              .map((cell) => {
+                if (cell === null || cell === undefined) return '';
+                if (typeof cell === 'object' && 'text' in cell) {
+                  return String((cell as { text: unknown }).text ?? '');
+                }
+                return String(cell);
+              })
+              .join(',');
+            rows.push(line);
+          });
+          sheets.push(`Sheet: ${worksheet.name}\n${rows.join('\n')}`);
         });
         extractedText = sheets.join('\n\n').trim();
       }

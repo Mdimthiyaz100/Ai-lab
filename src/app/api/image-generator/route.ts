@@ -3,6 +3,7 @@ import {
   generateImagesWithFallback,
   ImageProviderError,
 } from '@/lib/ai/image-provider-manager';
+import { checkDistributedRateLimit, getClientIp } from '@/lib/security/rate-limit';
 
 export const maxDuration = 60;
 
@@ -10,6 +11,15 @@ const MAX_PROMPT_LENGTH = 1000;
 const ALLOWED_ASPECT_RATIOS = new Set(['1:1', '16:9', '9:16', '4:3', '3:4']);
 
 export async function POST(req: Request) {
+  const ip = getClientIp(req);
+  const rate = await checkDistributedRateLimit(`image-gen:${ip}`, 10, 60_000);
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { success: false, error: 'Rate limit exceeded. Please try again shortly.' },
+      { status: 429, headers: { 'Retry-After': String(rate.retryAfterSeconds) } }
+    );
+  }
+
   try {
     let body: {
       prompt?: unknown;

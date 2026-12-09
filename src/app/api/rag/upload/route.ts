@@ -8,14 +8,25 @@ import {
   upsertDocument,
 } from '@/lib/rag/vector-store';
 import type { RagChunk, RagDocument } from '@/lib/rag/types';
+import { getOrCreateSessionUserId } from '@/lib/auth/session';
+import { checkDistributedRateLimit, getClientIp } from '@/lib/security/rate-limit';
 
 export const maxDuration = 60;
 
-const DEFAULT_USER_ID = 'default-user';
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const ALLOWED_EXTENSIONS = new Set(['.pdf', '.docx', '.txt', '.md']);
 
 export async function POST(req: Request) {
+  const ip = getClientIp(req);
+  const rate = await checkDistributedRateLimit(`rag-upload:${ip}`, 15, 60_000);
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { success: false, error: 'Rate limit exceeded. Please try again shortly.' },
+      { status: 429, headers: { 'Retry-After': String(rate.retryAfterSeconds) } }
+    );
+  }
+
+  const { userId, cookieToSet } = await getOrCreateSessionUserId();
   let documentId = '';
   let filename = '';
   let fileSize = 0;
@@ -61,7 +72,7 @@ export async function POST(req: Request) {
 
     const doc: RagDocument = {
       id: documentId,
-      userId: DEFAULT_USER_ID,
+      userId,
       filename,
       fileType: ext.replace('.', '').toUpperCase(),
       fileSize,
@@ -70,7 +81,7 @@ export async function POST(req: Request) {
       createdAt: now,
       updatedAt: now,
     };
-    upsertDocument(doc);
+    await upsertDocument(doc);
 
     const buffer = Buffer.from(await file.arrayBuffer());
     const rawText = await extractTextFromFile(buffer, filename);
@@ -80,7 +91,7 @@ export async function POST(req: Request) {
       doc.status = 'Failed';
       doc.errorMessage = 'No readable text could be extracted.';
       doc.updatedAt = new Date().toISOString();
-      upsertDocument(doc);
+      await upsertDocument(doc);
       return NextResponse.json(
         { success: false, error: doc.errorMessage },
         { status: 400 }
@@ -89,13 +100,13 @@ export async function POST(req: Request) {
 
     doc.status = 'Chunking';
     doc.updatedAt = new Date().toISOString();
-    upsertDocument(doc);
+    await upsertDocument(doc);
 
     const textChunks = chunkText(cleaned);
 
     doc.status = 'Generating Embeddings';
     doc.updatedAt = new Date().toISOString();
-    upsertDocument(doc);
+    await upsertDocument(doc);
 
     const embeddings = await generateEmbeddings(
       textChunks.map((c) => c.content)
@@ -103,7 +114,7 @@ export async function POST(req: Request) {
 
     const ragChunks: RagChunk[] = textChunks.map((c, idx) => ({
       id: `${documentId}_chunk_${c.chunkIndex}`,
-      userId: DEFAULT_USER_ID,
+      userId,
       documentId,
       filename,
       chunkIndex: c.chunkIndex,
@@ -112,21 +123,31 @@ export async function POST(req: Request) {
       embedding: embeddings[idx] ?? [],
     }));
 
-    replaceDocumentChunks(DEFAULT_USER_ID, documentId, ragChunks);
+    await replaceDocumentChunks(userId, documentId, ragChunks);
 
     doc.status = 'Completed';
     doc.totalChunks = ragChunks.length;
     doc.updatedAt = new Date().toISOString();
-    upsertDocument(doc);
+    await upsertDocument(doc);
 
-    return NextResponse.json({ success: true, document: doc });
+    const res = NextResponse.json({ success: true, document: doc });
+    if (cookieToSet) {
+      res.cookies.set(cookieToSet.name, cookieToSet.value, {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
+        path: '/',
+        maxAge: cookieToSet.maxAge,
+      });
+    }
+    return res;
   } catch (err) {
     const msg =
       err instanceof Error ? err.message : 'Failed to process document.';
     if (documentId) {
       upsertDocument({
         id: documentId,
-        userId: DEFAULT_USER_ID,
+        userId,
         filename: filename || 'unknown',
         fileType: ext.replace('.', '').toUpperCase() || 'FILE',
         fileSize,

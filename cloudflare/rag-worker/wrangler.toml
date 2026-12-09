@@ -1,0 +1,13 @@
+name = "ai-lab-rag"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ai-lab-rag-db"
+database_id = "31925eca-185e-4625-9708-e625eaa9bc7c"
+
+
+[[vectorize]]
+binding = "VECTORIZE"
+index_name = "ai-lab-rag-dev"

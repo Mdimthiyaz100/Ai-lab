@@ -5,10 +5,10 @@ import {
   getFreeLLMChatModel,
 } from '@/lib/ai/freellmapi';
 import { retrieveRelevantChunks } from '@/lib/rag/retriever';
+import { getSessionUserId } from '@/lib/auth/session';
+import { checkDistributedRateLimit, getClientIp } from '@/lib/security/rate-limit';
 
 export const maxDuration = 60;
-
-const DEFAULT_USER_ID = 'default-user';
 
 function getLastUserText(messages: UIMessage[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -46,8 +46,18 @@ export async function POST(req: Request) {
       );
     }
 
+    const ip = getClientIp(req);
+    const rate = await checkDistributedRateLimit(`rag-chat:${ip}`, 30, 60_000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { error: 'Rate limit exceeded. Please try again shortly.' },
+        { status: 429, headers: { 'Retry-After': String(rate.retryAfterSeconds) } }
+      );
+    }
+
+    const userId = await getSessionUserId();
     const chunks = await retrieveRelevantChunks({
-      userId: DEFAULT_USER_ID,
+      userId,
       query,
       documentIds: body.documentIds,
       topK: 5,

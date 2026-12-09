@@ -1,20 +1,26 @@
 import { NextResponse } from 'next/server';
 import { deleteDocument, listDocuments } from '@/lib/rag/vector-store';
-
-const DEFAULT_USER_ID = 'default-user';
+import { getOrCreateSessionUserId } from '@/lib/auth/session';
 
 export async function GET() {
-  const documents = listDocuments(DEFAULT_USER_ID);
-  const totalChunks = documents.reduce((sum, d) => sum + d.totalChunks, 0);
+  const { userId, cookieToSet } = await getOrCreateSessionUserId();
+  const documents = await listDocuments(userId);
+  const totalChunks = documents.reduce(
+    (sum, d) => sum + (Number.isFinite(d.totalChunks) ? d.totalChunks : 0),
+    0
+  );
   const completedCount = documents.filter(
     (d) => d.status === 'Completed'
   ).length;
   const processingCount = documents.filter(
     (d) => d.status !== 'Completed' && d.status !== 'Failed'
   ).length;
-  const storageBytes = documents.reduce((sum, d) => sum + d.fileSize, 0);
+  const storageBytes = documents.reduce(
+    (sum, d) => sum + (Number.isFinite(d.fileSize) ? d.fileSize : 0),
+    0
+  );
 
-  return NextResponse.json({
+  const res = NextResponse.json({
     success: true,
     documents,
     stats: {
@@ -25,6 +31,16 @@ export async function GET() {
       storageBytes,
     },
   });
+  if (cookieToSet) {
+    res.cookies.set(cookieToSet.name, cookieToSet.value, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/',
+      maxAge: cookieToSet.maxAge,
+    });
+  }
+  return res;
 }
 
 export async function DELETE(req: Request) {
@@ -37,7 +53,8 @@ export async function DELETE(req: Request) {
     );
   }
 
-  const deleted = deleteDocument(DEFAULT_USER_ID, id);
+  const { userId } = await getOrCreateSessionUserId();
+  const deleted = await deleteDocument(userId, id);
   if (!deleted) {
     return NextResponse.json(
       { success: false, error: 'Document not found.' },

@@ -1,6 +1,14 @@
 import fs from 'fs';
 import path from 'path';
 import type { RagChunk, RagDocument, RetrievedChunk } from './types';
+import {
+  deleteRemoteDocument,
+  insertRemoteVectors,
+  isCloudflareRagConfigured,
+  listRemoteDocuments,
+  searchRemoteVectors,
+  upsertRemoteDocument,
+} from './cloudflare-client';
 
 interface RagStoreData {
   documents: RagDocument[];
@@ -9,6 +17,14 @@ interface RagStoreData {
 
 const STORE_DIR = path.join(process.cwd(), '.data');
 const STORE_PATH = path.join(STORE_DIR, 'rag-store.json');
+
+function assertLocalFallbackAllowed(): void {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'Cloudflare RAG Worker (RAG_WORKER_URL / RAG_WORKER_SECRET) must be configured in production.'
+    );
+  }
+}
 
 function readStore(): RagStoreData {
   try {
@@ -47,14 +63,23 @@ function cosineSimilarity(a: number[], b: number[]): number {
   return denom === 0 ? 0 : dot / denom;
 }
 
-export function listDocuments(userId: string): RagDocument[] {
+export async function listDocuments(userId: string): Promise<RagDocument[]> {
+  if (isCloudflareRagConfigured()) {
+    return listRemoteDocuments(userId);
+  }
+  assertLocalFallbackAllowed();
   const store = readStore();
   return store.documents
     .filter((d) => d.userId === userId)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-export function upsertDocument(doc: RagDocument): void {
+export async function upsertDocument(doc: RagDocument): Promise<void> {
+  if (isCloudflareRagConfigured()) {
+    await upsertRemoteDocument(doc);
+    return;
+  }
+  assertLocalFallbackAllowed();
   const store = readStore();
   const idx = store.documents.findIndex(
     (d) => d.id === doc.id && d.userId === doc.userId
@@ -67,11 +92,17 @@ export function upsertDocument(doc: RagDocument): void {
   writeStore(store);
 }
 
-export function replaceDocumentChunks(
+export async function replaceDocumentChunks(
   userId: string,
   documentId: string,
   chunks: RagChunk[]
-): void {
+): Promise<void> {
+  if (isCloudflareRagConfigured()) {
+    const filename = chunks[0]?.filename ?? 'document';
+    await insertRemoteVectors({ userId, documentId, filename, chunks });
+    return;
+  }
+  assertLocalFallbackAllowed();
   const store = readStore();
   store.chunks = store.chunks.filter(
     (c) => !(c.userId === userId && c.documentId === documentId)
@@ -80,7 +111,14 @@ export function replaceDocumentChunks(
   writeStore(store);
 }
 
-export function deleteDocument(userId: string, documentId: string): boolean {
+export async function deleteDocument(
+  userId: string,
+  documentId: string
+): Promise<boolean> {
+  if (isCloudflareRagConfigured()) {
+    return deleteRemoteDocument(userId, documentId);
+  }
+  assertLocalFallbackAllowed();
   const store = readStore();
   const before = store.documents.length;
   store.documents = store.documents.filter(
@@ -93,15 +131,27 @@ export function deleteDocument(userId: string, documentId: string): boolean {
   return store.documents.length < before;
 }
 
-export function searchVectors(params: {
+export async function searchVectors(params: {
   userId: string;
   queryEmbedding: number[];
   documentIds?: string[];
   topK?: number;
   minScore?: number;
-}): RetrievedChunk[] {
+}): Promise<RetrievedChunk[]> {
   const { userId, queryEmbedding, documentIds, topK = 5, minScore = 0.2 } =
     params;
+
+  if (isCloudflareRagConfigured()) {
+    const results = await searchRemoteVectors({
+      userId,
+      queryEmbedding,
+      documentIds,
+      topK,
+    });
+    return results.filter((r) => r.score >= minScore);
+  }
+
+  assertLocalFallbackAllowed();
   const store = readStore();
   const allowedDocSet =
     documentIds && documentIds.length > 0 ? new Set(documentIds) : null;

@@ -38,5 +38,18 @@ export async function generateEmbeddings(texts: string[]): Promise<number[][]> {
     throw new Error(msg);
   }
 
-  return payload.result.data;
+  const vectors = payload.result.data;
+  for (const v of vectors) {
+    if (
+      !Array.isArray(v) ||
+      v.length !== 768 ||
+      v.some((n) => typeof n !== 'number' || !Number.isFinite(n))
+    ) {
+      throw new Error(
+        `Invalid embedding vector: expected 768 finite numbers, got ${Array.isArray(v) ? v.length : 'invalid'}.`
+      );
+    }
+  }
+
+  return vectors;
 }

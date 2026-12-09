@@ -1,4 +1,5 @@
 import { createOpenAI } from '@ai-sdk/openai';
+import net from 'node:net';
 
 export interface FreeLLMModelInfo {
   id: string;
@@ -9,6 +10,36 @@ export interface FreeLLMModelInfo {
   execution_status?: string;
 }
 
+function isPrivateOrLocalHostname(hostname: string): boolean {
+  const clean = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (
+    clean === 'localhost' ||
+    clean.endsWith('.localhost') ||
+    clean.endsWith('.local') ||
+    clean.endsWith('.internal')
+  ) {
+    return true;
+  }
+
+  if (net.isIPv4(clean)) {
+    const [a, b] = clean.split('.').map(Number);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+
+  if (net.isIPv6(clean)) {
+    if (clean === '::1' || clean === '::') return true;
+    if (clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80:')) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export function getFreeLLMConfig() {
   const baseURL = process.env.FREELLMAPI_BASE_URL?.trim();
   const apiKey = process.env.FREELLMAPI_API_KEY?.trim();
@@ -16,6 +47,26 @@ export function getFreeLLMConfig() {
   if (!baseURL || !apiKey) {
     throw new Error(
       'FREELLMAPI_BASE_URL or FREELLMAPI_API_KEY is not configured.'
+    );
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(baseURL);
+  } catch {
+    throw new Error('FREELLMAPI_BASE_URL is not a valid URL.');
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('FREELLMAPI_BASE_URL must use http or https protocol.');
+  }
+
+  if (
+    process.env.NODE_ENV === 'production' &&
+    isPrivateOrLocalHostname(parsed.hostname)
+  ) {
+    throw new Error(
+      'FREELLMAPI_BASE_URL cannot point to localhost or a private/internal network in production.'
     );
   }
 

@@ -1,8 +1,7 @@
 import { tool } from 'ai';
 import { z } from 'zod';
 import { retrieveRelevantChunks } from '@/lib/rag/retriever';
-
-const DEFAULT_USER_ID = 'default-user';
+import { getSessionUserId } from '@/lib/auth/session';
 
 export const searchKnowledgeBaseTool = tool({
   description:
@@ -13,8 +12,9 @@ export const searchKnowledgeBaseTool = tool({
   }),
   execute: async ({ query, topK = 5 }) => {
     try {
+      const userId = await getSessionUserId();
       const chunks = await retrieveRelevantChunks({
-        userId: DEFAULT_USER_ID,
+        userId,
         query,
         topK,
         minScore: 0.2,

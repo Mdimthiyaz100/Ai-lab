@@ -19,6 +19,9 @@ import {
 } from 'lucide-react';
 import { MainLayout } from '@/components/layout/MainLayout';
 import type { RagDocument } from '@/lib/rag/types';
+import { AIAnswer } from '@/components/rag/AIAnswer';
+import { ThinkingIndicator } from '@/components/rag/ThinkingIndicator';
+import { SuggestedQuestions } from '@/components/rag/SuggestedQuestions';
 
 interface RagStats {
   totalDocuments: number;
@@ -28,10 +31,11 @@ interface RagStats {
   storageBytes: number;
 }
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+function formatBytes(bytes: number | null | undefined): string {
+  const safe = typeof bytes === 'number' && Number.isFinite(bytes) && bytes >= 0 ? bytes : 0;
+  if (safe < 1024) return `${safe} B`;
+  if (safe < 1024 * 1024) return `${(safe / 1024).toFixed(1)} KB`;
+  return `${(safe / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 function getMessageText(message: UIMessage): string {
@@ -444,28 +448,75 @@ export default function KnowledgeBasePage() {
 
               <div className="flex-1 space-y-4 overflow-y-auto p-5">
                 {messages.length === 0 ? (
-                  <p className="py-12 text-center text-xs text-slate-500">
-                    Ask a question about your uploaded Knowledge Base documents.
-                  </p>
+                  <SuggestedQuestions
+                    selectedCount={selectedDocIds.length}
+                    totalCount={documents.length}
+                    onSelectQuestion={(q) => {
+                      setChatInput(q);
+                      void sendMessage(
+                        { text: q },
+                        {
+                          body: {
+                            documentIds:
+                              selectedDocIds.length > 0
+                                ? selectedDocIds
+                                : undefined,
+                          },
+                        }
+                      );
+                    }}
+                  />
                 ) : (
-                  messages.map((m) => (
-                    <div
-                      key={m.id}
-                      className={`flex ${
-                        m.role === 'user' ? 'justify-end' : 'justify-start'
-                      }`}
-                    >
-                      <div
-                        className={`max-w-[82%] rounded-2xl px-4 py-3 text-sm whitespace-pre-wrap ${
-                          m.role === 'user'
-                            ? 'bg-indigo-50 text-slate-900'
-                            : 'border border-slate-100 bg-white text-slate-800 shadow-xs'
-                        }`}
-                      >
-                        {getMessageText(m)}
-                      </div>
-                    </div>
-                  ))
+                  <>
+                    {messages.map((m, idx) => {
+                      const text = getMessageText(m);
+                      const isLastAssistant =
+                        m.role === 'assistant' && idx === messages.length - 1;
+                      if (m.role === 'user') {
+                        return (
+                          <div key={m.id} className="flex justify-end">
+                            <div className="max-w-[82%] rounded-2xl bg-gradient-to-r from-[#7C3AED] to-indigo-600 px-4 py-2.5 text-sm text-white shadow-xs">
+                              {text}
+                            </div>
+                          </div>
+                        );
+                      }
+                      return (
+                        <div key={m.id} className="flex justify-start">
+                          <AIAnswer
+                            content={text}
+                            isStreaming={isLastAssistant && isChatLoading}
+                            onRegenerate={
+                              isLastAssistant && !isChatLoading
+                                ? () => {
+                                    const lastUser = [...messages]
+                                      .reverse()
+                                      .find((msg) => msg.role === 'user');
+                                    if (lastUser) {
+                                      void sendMessage(
+                                        { text: getMessageText(lastUser) },
+                                        {
+                                          body: {
+                                            documentIds:
+                                              selectedDocIds.length > 0
+                                                ? selectedDocIds
+                                                : undefined,
+                                          },
+                                        }
+                                      );
+                                    }
+                                  }
+                                : undefined
+                            }
+                          />
+                        </div>
+                      );
+                    })}
+                    {isChatLoading &&
+                      messages[messages.length - 1]?.role === 'user' && (
+                        <ThinkingIndicator />
+                      )}
+                  </>
                 )}
               </div>
 
